@@ -118,6 +118,8 @@ export default function ProductPage() {
     </div>
   );
 
+  // This LED product is sold as a two-piece pack; order quantity stays in packs.
+  const isTwoPiecePack = product.id === "7d44d323-9ca3-498a-aa88-d17e059cfa0c";
   const qty = parseInt(form.quantity) || 1;
   const total = productOrderTotal(product.price, qty).toLocaleString("ar-MA");
 
@@ -212,7 +214,7 @@ export default function ProductPage() {
                   <input type="radio" name="product-offer" value={quantity} checked={qty === quantity}
                     onChange={() => setForm(f => ({ ...f, quantity: String(quantity) }))}
                     className="h-5 w-5 accent-blue-600 shrink-0" />
-                  <span className="flex-1 font-bold text-slate-800">{quantity === 1 ? "1 produit / منتج واحد" : "2 produits / جوج منتجات"}</span>
+                  <span className="flex-1 font-bold text-slate-800">{isTwoPiecePack ? (quantity === 1 ? "2 pièces / جوج قطع" : "4 pièces / 4 قطع") : (quantity === 1 ? "1 produit / منتج واحد" : "2 produits / جوج منتجات")}</span>
                   <span className="text-right shrink-0">
                     <strong className="block text-lg text-slate-900">{productOrderTotal(product.price, quantity).toLocaleString("fr-MA")} DH</strong>
                     {quantity === 2 && <><span className="block text-xs text-slate-400 line-through">{(product.price * 2).toLocaleString("fr-MA")} DH</span><span className="block text-xs font-bold text-emerald-700">Économisez {Math.min(50, product.price * 2).toLocaleString("fr-MA")} DH</span></>}
