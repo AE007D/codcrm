@@ -8,7 +8,7 @@ import { useLang } from "@/lib/i18n";
 /* ── types ── */
 type LFOrder = { id: string; order_number: number; status: string; financial_status: string; total_price: string; currency: string; customer_name: string; customer_phone: string; city: string; product: string; quantity: number; funnel: string; received_at: string };
 type Creds = { apiId: string; apiKey: string };
-type EagleCreds = { tk: string; sk: string };
+type EagleCreds = { apiToken: string };
 type Parcel = Record<string, unknown>;
 
 /* ── server settings helper ── */
@@ -18,7 +18,7 @@ async function patchSettings(patch: Record<string, unknown>) {
 
 /* ── helpers ── */
 async function eagleCall(action: string, c: EagleCreds, extra: Record<string, unknown> = {}) {
-  const r = await fetch("/api/eagle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, tk: c.tk, sk: c.sk, ...extra }) });
+  const r = await fetch("/api/eagle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, apiToken: c.apiToken, ...extra }) });
   return r.json();
 }
 
@@ -74,7 +74,7 @@ function LogoAvatar({ logo, fallback, color, size = "sm" }: { logo?: string; fal
 const INTEGRATIONS = [
   { id: "lightfunnels",   label: "Lightfunnels",    category: "source",   color: "bg-orange-500",  desc: "Webhook order/created v2",    logo: "https://lightfunnels.com/favicon.ico" },
   { id: "shopify",        label: "Shopify",          category: "source",   color: "bg-emerald-600", desc: "Webhook orders/create",        logo: "https://www.shopify.com/favicon.ico" },
-  { id: "eagle",          label: "Eagle Express",    category: "shipping", color: "bg-amber-500",   desc: "API · eagleexpress.ma",        logo: "/eagle-logo.png" },
+  { id: "eagle",          label: "Eagle Express",    category: "shipping", color: "bg-amber-500",   desc: "API · eagleexpress.site",       logo: "/eagle-logo.png" },
   { id: "facebook-ads",   label: "Facebook Ads",     category: "ads",      color: "bg-blue-600",    desc: "Graph API · Meta Business",    logo: "https://www.facebook.com/favicon.ico" },
   { id: "tiktok-ads",     label: "TikTok Ads",       category: "ads",      color: "bg-slate-900",   desc: "Marketing API · TikTok",       logo: "https://www.tiktok.com/favicon.ico" },
   { id: "telegram-bot",  label: "Telegram Bot",     category: "notif",    color: "bg-blue-500",    desc: "Rapports quotidiens · Alertes", logo: "https://telegram.org/favicon.ico" },
@@ -91,10 +91,10 @@ export default function IntegrationsPage() {
   function showToast(msg: string, ok = true) { setToast({ msg, ok }); setTimeout(() => setToast(null), 3000); }
 
   /* Eagle state */
-  const [eagle, setEagle] = useState<EagleCreds>({ tk: "", sk: "" });
+  const [eagle, setEagle] = useState<EagleCreds>({ apiToken: "" });
   const [eagleSaved, setEagleSaved] = useState<EagleCreds | null>(null);
   const [eagleParcels, setEagleParcels] = useState<Parcel[]>([]);
-  const [eagleForm, setEagleForm] = useState({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0", stock: "0" });
+  const [eagleForm, setEagleForm] = useState({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0", try_on: "0", from_stock: "1" });
   const [eagleTab, setEagleTab] = useState<"config"|"add"|"parcels"|"track"|"cities">("config");
   const [eagleTrack, setEagleTrack] = useState(""); const [eagleTrackRes, setEagleTrackRes] = useState<{ Etat: string; Date_Evenement: string }[]>([]);
   const [eagleCities, setEagleCities] = useState<Parcel[]>([]); const [citySearch, setCitySearch] = useState("");
@@ -130,7 +130,7 @@ export default function IntegrationsPage() {
   useEffect(() => {
     fetch("/api/settings").then(r => r.json()).then(d => {
       const s = d.settings ?? {};
-      if (s.eagle)            { setEagleSaved(s.eagle);          setEagle(s.eagle); }
+      if (s.eagle?.apiToken) { setEagleSaved(s.eagle); setEagle(s.eagle); }
       if (s.shopify)          { setShopifySaved(s.shopify);      setShopify(s.shopify); }
       if (s.facebook)         { setFbAdsSaved(s.facebook);       setFbAds(s.facebook); }
       if (s.tiktok)           { setTiktokAdsSaved(s.tiktok);     setTiktokAds(s.tiktok); }
@@ -148,7 +148,7 @@ export default function IntegrationsPage() {
   const [loading, setLoading] = useState(false);
 
   /* Eagle actions */
-  function saveEagle() { if (!eagle.tk || !eagle.sk) { showToast("Token et Secret Key requis.", false); return; } patchSettings({ eagle }).then(() => { setEagleSaved(eagle); showToast("Eagle Express connecté ✓"); }); }
+  function saveEagle() { const apiToken = eagle.apiToken.trim(); if (!apiToken) { showToast("API Token requis.", false); return; } const next = { apiToken }; patchSettings({ eagle: next }).then(() => { setEagleSaved(next); setEagle(next); showToast("Eagle Express connecté ✓"); }); }
   const loadEagleParcels = useCallback(async () => { if (!eagleSaved) return; setLoading(true); const d = await eagleCall("list", eagleSaved); setLoading(false); const list = Array.isArray(d) ? d : Array.isArray(d?.data) ? d.data : Array.isArray(d?.colis) ? d.colis : []; setEagleParcels(list); }, [eagleSaved]);
   const loadEagleCities = useCallback(async () => {
     if (!eagleSaved) return;
@@ -175,49 +175,26 @@ export default function IntegrationsPage() {
     setLoading(true);
     const d = await eagleCall("add", eagleSaved, { ...eagleForm });
     setLoading(false);
-    const ok = d?.message?.toLowerCase().includes("success");
+    const ok = String(d?.code ?? "").toLowerCase() === "ok" || String(d?.message ?? "").toLowerCase().includes("success");
     // Translate common Eagle API errors to actionable messages
     let msg = d?.message || (ok ? "Colis créé ✓" : "Erreur");
     if (!ok && (msg.toLowerCase().includes("permission") || msg.includes("403") || msg.toLowerCase().includes("unauthorized"))) {
       msg = "Accès refusé — vérifiez vos identifiants API Eagle Express";
     }
     showToast(msg, ok);
-    if (ok) setEagleForm({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0", stock: "0" });
+    if (ok) setEagleForm({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0", try_on: "0", from_stock: "1" });
   }
-  async function trackEagle() { if (!eagleTrack) return; setLoading(true); const d = await eagleCall("track", eagleSaved ?? { tk: "", sk: "" }, { code: eagleTrack }); setLoading(false); if (Array.isArray(d) && d.length) setEagleTrackRes(d); else if (d && !Array.isArray(d)) setEagleTrackRes([d as { Etat: string; Date_Evenement: string }]); else showToast("Aucun résultat.", false); }
+  async function trackEagle() { if (!eagleTrack || !eagleSaved) return; setLoading(true); const d = await eagleCall("track", eagleSaved, { code: eagleTrack }); setLoading(false); const events = Array.isArray(d?.data) ? d.data : Array.isArray(d) ? d : []; if (events.length) setEagleTrackRes(events.map((event: Record<string, unknown>) => ({ Etat: String(event.status ?? event.Etat ?? ""), Date_Evenement: String(event.Date_Evenement ?? "") }))); else showToast(String(d?.error ?? d?.message ?? "Aucun résultat."), false); }
   async function testEagleApiStatus() {
     if (!eagleSaved) return;
     setEagleApiTesting(true);
     setEagleApiRaw("");
     try {
-      // Probe addcolis with a full realistic test order (won't be saved — Eagle rejects incomplete/test orders)
-      const d = await eagleCall("add", eagleSaved, {
-        code: "TEST-0000",
-        fullname: "Test Client",
-        phone: "0600000000",
-        city: "Casablanca",
-        address: "Casablanca",
-        price: "1",
-        product: "Test",
-        qty: "1",
-        note: "TEST-0000",
-        change: "0",
-        openpackage: "0",
-        stock: "1",
-      });
+      // Verify authentication with a read-only endpoint; never create a test shipment.
+      const d = await eagleCall("statuses", eagleSaved);
       const raw = JSON.stringify(d);
       setEagleApiRaw(raw);
-      const msg = String(d?.message ?? "").toLowerCase();
-      if (msg.includes("success") || msg.includes("added")) {
-        setEagleApiStatus("ok");
-      } else if (msg.includes("account") && (msg.includes("exist") || msg.includes("disabled"))) {
-        setEagleApiStatus("broken");
-      } else if (msg.includes("missing") || msg.includes("empty")) {
-        // Parameters were received but Eagle still complained — show raw for debug
-        setEagleApiStatus("broken");
-      } else {
-        setEagleApiStatus("ok");
-      }
+      setEagleApiStatus(Array.isArray(d?.data) || Array.isArray(d) ? "ok" : "broken");
     } catch {
       setEagleApiStatus("broken");
     }
@@ -239,7 +216,7 @@ export default function IntegrationsPage() {
 
   useEffect(() => { if (active === "eagle" && eagleTab === "parcels") loadEagleParcels(); if (active === "eagle" && eagleTab === "cities" && eagleCities.length === 0) loadEagleCities(); }, [active, eagleTab, loadEagleParcels, loadEagleCities, eagleCities.length]);
 
-  const connected: Record<string, boolean> = { lightfunnels: lfEvents > 0, shopify: !!shopifySaved?.store, eagle: !!eagleSaved?.tk, "facebook-ads": !!fbAdsSaved?.accessToken, "tiktok-ads": !!tiktokAdsSaved?.accessToken, "telegram-bot": !!tgBotSaved?.botToken };
+  const connected: Record<string, boolean> = { lightfunnels: lfEvents > 0, shopify: !!shopifySaved?.store, eagle: !!eagleSaved?.apiToken, "facebook-ads": !!fbAdsSaved?.accessToken, "tiktok-ads": !!tiktokAdsSaved?.accessToken, "telegram-bot": !!tgBotSaved?.botToken };
 
   const sources  = INTEGRATIONS.filter(i => i.category === "source");
   const shippers = INTEGRATIONS.filter(i => i.category === "shipping");
@@ -424,8 +401,8 @@ export default function IntegrationsPage() {
             {active === "eagle" && (
               <div className="max-w-2xl space-y-4">
                 <div className="flex items-center gap-3 mb-2">
-                  <LogoAvatar logo="https://eagleexpress.ma/favicon.ico" fallback="E" color="bg-amber-500" size="lg" />
-                  <div><h2 className="font-bold text-slate-900 text-lg">Eagle Express</h2><p className="text-xs text-slate-400">eagleexpress.ma · Token / Secret Key</p></div>
+                  <LogoAvatar logo="https://eagleexpress.site/favicon.ico" fallback="E" color="bg-amber-500" size="lg" />
+                  <div><h2 className="font-bold text-slate-900 text-lg">Eagle Express</h2><p className="text-xs text-slate-400">eagleexpress.site · API Token</p></div>
                   <Badge connected={connected.eagle} />
                 </div>
                 <div className="flex gap-2 flex-wrap">
@@ -437,11 +414,9 @@ export default function IntegrationsPage() {
                 </div>
                 {eagleTab === "config" && (
                   <div className="bg-white rounded-2xl border border-slate-100 p-6 space-y-3">
-                    {[{k:"tk",l:"Token (tk)",ph:"Votre token"},{k:"sk",l:"Secret Key (sk)",ph:"Votre secret",pw:true}].map(f=>(
-                      <div key={f.k}><label className="text-xs font-semibold text-slate-600 mb-1 block">{f.l}</label>
-                        <input type={f.pw?"password":"text"} placeholder={f.ph} value={eagle[f.k as keyof EagleCreds]} onChange={e=>setEagle(c=>({...c,[f.k]:e.target.value}))} className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-amber-400 font-mono" />
-                      </div>
-                    ))}
+                    <div><label className="text-xs font-semibold text-slate-600 mb-1 block">API Token</label>
+                      <input type="password" placeholder="Collez le token API Eagle Express" value={eagle.apiToken} onChange={e=>setEagle({apiToken:e.target.value})} className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-amber-400 font-mono" />
+                    </div>
                     <button onClick={saveEagle} className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold text-sm rounded-xl shadow-md shadow-amber-200 transition-colors">{t("save")}</button>
                     {/* API Status Diagnostic */}
                     {eagleSaved && (
@@ -451,12 +426,12 @@ export default function IntegrationsPage() {
                           {eagleApiStatus === "ok" && <p className="font-semibold text-emerald-700">API Eagle Express opérationnelle ✓</p>}
                           {eagleApiStatus === "broken" && (
                             <>
-                              <p className="font-semibold text-red-700">Erreur addcolis</p>
+                              <p className="font-semibold text-red-700">Erreur de connexion Eagle Express</p>
                               {eagleApiRaw && <p className="text-red-600 text-xs mt-1 font-mono break-all">{eagleApiRaw}</p>}
                               {!eagleApiRaw && <p className="text-red-600 text-xs mt-1">Eagle Express refuse les requêtes — vérifiez vos identifiants.</p>}
                             </>
                           )}
-                          {eagleApiStatus === "unknown" && <p className="text-slate-500">Cliquez &quot;Tester l&apos;API&quot; pour diagnostiquer l&apos;endpoint addcolis.php</p>}
+                          {eagleApiStatus === "unknown" && <p className="text-slate-500">Testez le token avec une requête de lecture (sans créer de colis).</p>}
                         </div>
                         <button onClick={testEagleApiStatus} disabled={eagleApiTesting} className="shrink-0 text-xs px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-50">
                           {eagleApiTesting ? "Test…" : t("test_api")}
@@ -472,7 +447,7 @@ export default function IntegrationsPage() {
                         <div key={k} className={full?"col-span-2":""}><label className="text-xs font-semibold text-slate-600 mb-1 block">{l}</label>
                           <input type="text" placeholder={ph} value={eagleForm[k as keyof typeof eagleForm]} onChange={e=>setEagleForm(f=>({...f,[k]:e.target.value}))} className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-amber-400" /></div>
                       ))}
-                      {[{k:"change",l:"Échange",o:["0","1"]},{k:"openpackage",l:"Ouverture",o:["0","1"]}].map(({k,l,o})=>(
+                  {[{k:"change",l:"Échange",o:["0","1"]},{k:"openpackage",l:"Ouverture",o:["0","1"]},{k:"try_on",l:"Essai",o:["0","1"]},{k:"from_stock",l:"Depuis le stock Eagle",o:["1","0"]}].map(({k,l,o})=>(
                         <div key={k}><label className="text-xs font-semibold text-slate-600 mb-1 block">{l}</label>
                           <select value={eagleForm[k as keyof typeof eagleForm]} onChange={e=>setEagleForm(f=>({...f,[k]:e.target.value}))} className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none">{o.map(x=><option key={x}>{x}</option>)}</select></div>
                       ))}

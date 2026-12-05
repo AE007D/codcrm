@@ -328,10 +328,10 @@ export default function CommandesPage() {
     fetch("/api/settings").then(r => r.json()).then(async d => {
       const s = d.settings ?? {};
       // Eagle cities
-      if (s.eagle?.tk) {
+      if (s.eagle?.apiToken) {
         try {
           const raw = await fetch("/api/eagle", { method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "cities", tk: s.eagle.tk, sk: s.eagle.sk }) }).then(r => r.json());
+            body: JSON.stringify({ action: "cities", apiToken: s.eagle.apiToken }) }).then(r => r.json());
           const list: unknown[] = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const cities = list.map((c: any) => ({ id: String(c.id ?? ""), name: String(c.name ?? c.city_name ?? c.City ?? "") })).filter(c => c.name);
@@ -548,10 +548,10 @@ export default function CommandesPage() {
     // Load Eagle cities
     try {
       const creds = settings.eagle ?? {};
-      if (creds.tk) {
+      if (creds.apiToken) {
         const raw = await fetch("/api/eagle", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "cities", tk: creds.tk, sk: creds.sk }),
+          body: JSON.stringify({ action: "cities", apiToken: creds.apiToken }),
         }).then(r => r.json());
         const list: unknown[] = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : Array.isArray(raw?.cities) ? raw.cities : [];
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -572,7 +572,7 @@ export default function CommandesPage() {
       const creds = s.eagle ?? {};
       const d = await fetch("/api/eagle", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "track", tk: creds.tk, sk: creds.sk, code: order.carrierTracking }),
+        body: JSON.stringify({ action: "track", apiToken: creds.apiToken, code: order.carrierTracking }),
       }).then(r => r.json());
       const entry = Array.isArray(d) ? d[0] : d;
       statusText = entry?.status ?? entry?.statut ?? entry?.message ?? JSON.stringify(d).slice(0, 100);
@@ -618,7 +618,7 @@ export default function CommandesPage() {
       // Pull full Eagle package list to match by tracking code OR phone number
       const eagleListRaw = await fetch("/api/eagle", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "list", tk: creds.tk, sk: creds.sk }),
+        body: JSON.stringify({ action: "list", apiToken: creds.apiToken }),
       }).then(r => r.json()).catch(() => null);
       console.log("[EagleSync] list raw:", JSON.stringify(eagleListRaw)?.slice(0, 500));
       const eagleList: Record<string, unknown>[] = Array.isArray(eagleListRaw) ? eagleListRaw : [];
@@ -661,7 +661,7 @@ export default function CommandesPage() {
           if (!eaglePkg && order.carrierTracking) {
             const d = await fetch("/api/eagle", {
               method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "track", tk: creds.tk, sk: creds.sk, code: order.carrierTracking }),
+              body: JSON.stringify({ action: "track", apiToken: creds.apiToken, code: order.carrierTracking }),
             }).then(r => r.json()).catch(() => null);
             if (d && typeof d === "object") {
               // Newest event is key "0"
@@ -739,7 +739,7 @@ export default function CommandesPage() {
       creds = s.eagle ?? {};
     } catch { /* no creds */ }
 
-    if (shipCarrier === "eagle" && (!creds.tk || !creds.sk)) {
+    if (shipCarrier === "eagle" && !creds.apiToken) {
       setShipResults([{ id: "error", ok: false, msg: "Identifiants Eagle Express manquants — configurez tk et sk dans Intégrations." }]);
       setShipping(false); return;
     }
@@ -759,26 +759,26 @@ export default function CommandesPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "add",
-              tk: creds.tk ?? "",
-              sk: creds.sk ?? "",
-              code: order.orderNumber || order.id.slice(-8),
+              apiToken: creds.apiToken,
               fullname: order.customer || "Client",
               phone: (order.phone || "0600000000").replace(/\s+/g, ""),
               city: eagleCity || "Casablanca",
               address: eagleAddress || eagleCity || "Casablanca",
               price: String(order.amount ?? "0"),
               product: (order.product || "Produit").slice(0, 100),
-              qty: String(order.quantity ?? 1),
+              qty: String(Math.max(1, Number(order.quantity) || 1)),
               note: order.orderNumber || order.id.slice(-8),
               change: "0",
               openpackage: "1",
-              stock: "1",
+              try_on: "0",
+              from_stock: "1",
+              internal_id: order.orderNumber || order.id.slice(-8),
             }),
           });
         }
         const data = await res.json();
-        const trackingCode = data.code ?? data.CODE ?? data.tracking ?? data.barcode ?? data.id ?? data.parcel_id ?? null;
-        const eagleOk = data?.message?.toLowerCase?.()?.includes("success") || data?.status?.toLowerCase?.()?.includes("success");
+        const trackingCode = data.code_shipment ?? data.code ?? data.CODE ?? data.tracking ?? data.barcode ?? data.id ?? data.parcel_id ?? null;
+        const eagleOk = String(data?.code ?? "").toLowerCase() === "ok" || data?.message?.toLowerCase?.()?.includes("success") || data?.status?.toLowerCase?.()?.includes("success");
         const ok = res.ok && (trackingCode != null || eagleOk);
         if (ok) {
           const patchBody: Record<string, unknown> = { id: order.id, status: "expédié", carrierName: "eagle" };

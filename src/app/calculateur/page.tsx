@@ -209,13 +209,13 @@ export default function CalculateurPage() {
       } catch { /* silent */ }
     }
 
-    if (s.eagle) {
+    if (s.eagle?.apiToken) {
       const c = s.eagle;
       try {
-        const r = await fetch("/api/eagle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "list", tk: c.tk, sk: c.sk }) });
+        const r = await fetch("/api/eagle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "list", apiToken: c.apiToken }) });
         const d = await r.json();
-        const parcels: Record<string, unknown>[] = Array.isArray(d) ? d : [];
-        buildRateMap(parcels, "product", "state").forEach((v, k) => eagleRateMap.set(k, v));
+        const parcels: Record<string, unknown>[] = Array.isArray(d?.data) ? d.data : Array.isArray(d) ? d : [];
+        buildRateMap(parcels, "product_name", "status").forEach((v, k) => eagleRateMap.set(k, v));
       } catch { /* silent */ }
     }
 
