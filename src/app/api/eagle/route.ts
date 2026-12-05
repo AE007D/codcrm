@@ -1,51 +1,71 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const BASE = "https://eagleexpress.ma";
+const BASE = "https://eagleexpress.site/api";
+
+type EagleBody = {
+  action?: string;
+  apiToken?: string;
+  [key: string]: unknown;
+};
+
+const ENDPOINTS: Record<string, { path: string; method: "GET" | "POST" }> = {
+  add: { path: "/client/post/colis/add-colis", method: "POST" },
+  list: { path: "/colis/list-coli", method: "GET" },
+  pickupList: { path: "/client/colis/list-colis-ramassage/", method: "GET" },
+  track: { path: "/client/colis/track", method: "GET" },
+  cities: { path: "/client/villes", method: "GET" },
+  statuses: { path: "/client/list-status", method: "GET" },
+};
 
 export async function POST(request: NextRequest) {
-  const { action, ...params } = await request.json();
+  let body: EagleBody;
+  try {
+    body = await request.json() as EagleBody;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
 
-  const endpoints: Record<string, string> = {
-    add:    "/addcolis.php",
-    list:   "/colislist.php",
-    track:  "/track.php",
-    cities: "/cities.php",
-    edit:   "/editstate.php",
+  const { action, apiToken, ...params } = body;
+  const endpoint = ENDPOINTS[String(action ?? "")];
+  if (!endpoint) return NextResponse.json({ error: `Unknown action: ${String(action ?? "")}` }, { status: 400 });
+  if (!apiToken?.trim()) return NextResponse.json({ error: "Eagle Express API token is required" }, { status: 401 });
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "api-Token": apiToken.trim(),
   };
+  let url = `${BASE}${endpoint.path}`;
+  let requestBody: URLSearchParams | undefined;
 
-  const path = endpoints[action];
-  if (!path) return NextResponse.json({ error: "Unknown action" }, { status: 400 });
-
-  const commonHeaders = {
-    "Accept": "application/json, text/plain, */*",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Referer": "https://eagleexpress.ma/",
-  };
+  if (endpoint.method === "GET") {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (action === "track" && key === "code") continue;
+      if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
+    }
+    if (action === "track") url += `/${encodeURIComponent(String(params.code ?? ""))}`;
+    const queryString = query.toString();
+    if (queryString) url += `?${queryString}`;
+  } else {
+    headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
+    requestBody = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null && value !== "") requestBody.set(key, String(value));
+    }
+  }
 
   try {
-    // Eagle Express API uses GET with all params in the query string for every endpoint
-    const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null) qs.set(k, String(v));
-    }
-    const sentKeys = [...qs.keys()];
-    const url = `${BASE}${path}?${qs.toString()}`;
-    console.log(`Eagle ${action} → GET ${path} — keys: ${sentKeys.join(", ")} — qs: ${qs.toString().replace(/sk=[^&]+/, "sk=***")}`);
-
-    const fetchRes = await fetch(url, { method: "GET", headers: commonHeaders });
-    const text = await fetchRes.text();
-
-    let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch { parsed = { message: text, raw: true }; }
-
-    const p = parsed as Record<string, unknown>;
-    console.log(`Eagle ${action} ← HTTP ${fetchRes.status} — body: ${text.slice(0, 300)}`);
-    if (p?.message && (String(p.message).toLowerCase().includes("missing") || String(p.message).toLowerCase().includes("empty"))) {
-      return NextResponse.json({ ...p, _sentKeys: sentKeys, _rawBody: text.slice(0, 500) });
-    }
-
-    return NextResponse.json(parsed);
-  } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const response = await fetch(url, {
+      method: endpoint.method,
+      headers,
+      body: requestBody,
+      cache: "no-store",
+    });
+    const text = await response.text();
+    let data: unknown;
+    try { data = JSON.parse(text); } catch { data = { message: text, raw: true }; }
+    return NextResponse.json(data, { status: response.ok ? 200 : response.status });
+  } catch (error) {
+    return NextResponse.json({ error: String(error) }, { status: 502 });
   }
 }

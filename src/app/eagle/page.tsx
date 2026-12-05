@@ -4,17 +4,15 @@ import { useState, useEffect, useCallback } from "react";
 import Sidebar from "@/components/Sidebar";
 import { AlertTriangle } from "lucide-react";
 
-type Creds = { tk: string; sk: string };
-type City = { ID?: string; City?: string; Delivered_Fees?: string; Returned_Fees?: string; Refused_Fees?: string; Changed_Fees?: string; [k: string]: unknown };
-type Colis = { Code?: string; code?: string; Full_Name?: string; fullname?: string; nom?: string; Phone?: string; phone?: string; telephone?: string; City?: string; city?: string; ville?: string; COD?: string | number; price?: string | number; prix?: string | number; Product?: string; product?: string; produit?: string; Status?: string; State?: string; state?: string; etat?: string; Date?: string; date?: string; [k: string]: unknown };
-
-const CREDS_KEY = "eagle_creds";
+type Creds = { apiToken: string };
+type City = { id?: string | number; name?: string; [k: string]: unknown };
+type Colis = { code?: string; destination?: string; phone?: string; city?: string | { name?: string }; price?: string | number; product_name?: string; status?: string; [k: string]: unknown };
 
 async function eagleCall(action: string, creds: Creds, extra: Record<string, unknown> = {}) {
   const res = await fetch("/api/eagle", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, tk: creds.tk, sk: creds.sk, ...extra }),
+    body: JSON.stringify({ action, apiToken: creds.apiToken, ...extra }),
   });
   return res.json();
 }
@@ -34,7 +32,7 @@ function statusStyle(s: string) {
 }
 
 export default function EaglePage() {
-  const [creds, setCreds] = useState<Creds>({ tk: "", sk: "" });
+  const [creds, setCreds] = useState<Creds>({ apiToken: "" });
   const [savedCreds, setSavedCreds] = useState<Creds | null>(null);
   const [tab, setTab] = useState<"config" | "packages" | "add" | "track" | "cities">("config");
   const [loading, setLoading] = useState(false);
@@ -49,13 +47,13 @@ export default function EaglePage() {
   const [trackCode, setTrackCode] = useState("");
   const [trackResult, setTrackResult] = useState<{ Etat: string; Date_Evenement: string }[]>([]);
   // Add form
-  const [form, setForm] = useState({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0" });
+  const [form, setForm] = useState({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0", try_on: "0", from_stock: "1" });
   const [addResult, setAddResult] = useState<string | null>(null);
 
   useEffect(() => {
     fetch("/api/settings").then(r => r.ok ? r.json() : null).then(d => {
       const c = d?.settings?.eagle;
-      if (c?.tk) { setSavedCreds(c); setCreds(c); }
+      if (c?.apiToken) { setSavedCreds(c); setCreds(c); }
     }).catch(() => {});
   }, []);
 
@@ -65,10 +63,12 @@ export default function EaglePage() {
   }
 
   async function saveCreds() {
-    if (!creds.tk || !creds.sk) { showToast("Token et Secret Key requis.", false); return; }
-    await fetch("/api/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ eagle: creds }) });
-    setSavedCreds(creds);
-    showToast("Identifiants sauvegardés ✓");
+    const apiToken = creds.apiToken.trim();
+    if (!apiToken) { showToast("API Token requis.", false); return; }
+    const next = { apiToken };
+    await fetch("/api/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ eagle: next }) });
+    setCreds(next); setSavedCreds(next);
+    showToast("API Token sauvegardé ✓");
   }
 
   const loadPackages = useCallback(async () => {
@@ -76,28 +76,33 @@ export default function EaglePage() {
     setLoading(true);
     const data = await eagleCall("list", savedCreds);
     setLoading(false);
-    if (Array.isArray(data)) setPackages(data);
+    if (Array.isArray(data?.data)) setPackages(data.data);
+    else if (Array.isArray(data)) setPackages(data);
     else if (data.message) showToast(data.message, false);
   }, [savedCreds]);
 
   const loadCities = useCallback(async () => {
     setLoading(true);
-    const data = await eagleCall("cities", { tk: "", sk: "" });
+    if (!savedCreds) return;
+    const data = await eagleCall("cities", savedCreds);
     setLoading(false);
-    if (Array.isArray(data)) setCities(data);
-  }, []);
+    if (Array.isArray(data?.data)) setCities(data.data);
+    else if (Array.isArray(data)) setCities(data);
+  }, [savedCreds]);
 
   useEffect(() => {
     if (tab === "packages" && savedCreds) loadPackages();
-    if (tab === "cities" && cities.length === 0) loadCities();
+    if (tab === "cities" && cities.length === 0 && savedCreds) loadCities();
   }, [tab, savedCreds, loadPackages, loadCities, cities.length]);
 
   async function handleTrack() {
     if (!trackCode.trim()) { showToast("Entrez un code de suivi.", false); return; }
     setLoading(true);
-    const data = await eagleCall("track", { tk: "", sk: "" }, { code: trackCode.trim() });
+    if (!savedCreds) { showToast("Configurez votre API Token d'abord.", false); return; }
+    const data = await eagleCall("track", savedCreds, { code: trackCode.trim() });
     setLoading(false);
-    if (Array.isArray(data)) setTrackResult(data);
+    if (Array.isArray(data?.data)) setTrackResult(data.data.map((e: Record<string, unknown>) => ({ Etat: String(e.status ?? ""), Date_Evenement: String(e.Date_Evenement ?? "") })));
+    else if (Array.isArray(data)) setTrackResult(data);
     else showToast(data.message || "Code introuvable.", false);
   }
 
@@ -108,17 +113,17 @@ export default function EaglePage() {
     setLoading(true);
     const data = await eagleCall("add", savedCreds, { ...form });
     setLoading(false);
-    if (data.message?.toLowerCase().includes("success")) {
-      setAddResult(data.message);
+    if (String(data.code ?? "").toLowerCase() === "ok") {
+      setAddResult(`${data.message} ${data.code_shipment ?? ""}`);
       showToast("Colis ajouté avec succès ✓");
-      setForm({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0" });
+      setForm({ fullname: "", phone: "", city: "", address: "", price: "", product: "", qty: "1", note: "", change: "0", openpackage: "0", try_on: "0", from_stock: "1" });
     } else {
       showToast(data.message || "Erreur lors de l'ajout.", false);
     }
   }
 
-  const isConnected = !!savedCreds?.tk;
-  const filteredCities = cities.filter(c => String(c.City ?? "").toLowerCase().includes(citySearch.toLowerCase()));
+  const isConnected = !!savedCreds?.apiToken;
+  const filteredCities = cities.filter(c => String(c.name ?? "").toLowerCase().includes(citySearch.toLowerCase()));
 
   const tabs = [
     { key: "config", label: "Config" },
@@ -140,7 +145,7 @@ export default function EaglePage() {
             </div>
             <div>
               <h1 className="text-xl font-bold text-slate-900">Eagle Express</h1>
-              <p className="text-sm text-slate-400">eagleexpress.ma · Livraison COD Maroc</p>
+              <p className="text-sm text-slate-400">eagleexpress.site · Livraison COD Maroc</p>
             </div>
           </div>
           <span className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full ${isConnected ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"}`}>
@@ -165,20 +170,13 @@ export default function EaglePage() {
             <div className="max-w-lg space-y-5">
               <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-6">
                 <h2 className="font-bold text-slate-900 mb-1">Identifiants Eagle Express</h2>
-                <p className="text-xs text-slate-400 mb-5">Trouvez votre Token et Secret Key dans votre profil Eagle Express (Mon profile).</p>
+                <p className="text-xs text-slate-400 mb-5">Collez le API Token créé depuis votre compte Eagle Express.</p>
                 <div className="space-y-3">
                   <div>
-                    <label className="text-xs font-semibold text-slate-600 mb-1 block">Token (tk)</label>
-                    <input type="text" placeholder="Votre token Eagle Express"
-                      value={creds.tk}
-                      onChange={e => setCreds(c => ({ ...c, tk: e.target.value }))}
-                      className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-50 font-mono" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-slate-600 mb-1 block">Secret Key (sk)</label>
-                    <input type="password" placeholder="Votre secret key"
-                      value={creds.sk}
-                      onChange={e => setCreds(c => ({ ...c, sk: e.target.value }))}
+                    <label className="text-xs font-semibold text-slate-600 mb-1 block">API Token</label>
+                    <input type="password" placeholder="Votre API Token Eagle Express"
+                      value={creds.apiToken}
+                      onChange={e => setCreds({ apiToken: e.target.value })}
                       className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-50 font-mono" />
                   </div>
                 </div>
@@ -190,8 +188,8 @@ export default function EaglePage() {
 
               {isConnected && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5">
-                  <p className="text-sm font-bold text-emerald-700 mb-1">✓ Identifiants enregistrés</p>
-                  <p className="text-xs text-emerald-600">tk: {savedCreds!.tk.slice(0, 6)}••••• · sk: ••••••</p>
+                  <p className="text-sm font-bold text-emerald-700 mb-1">✓ API Token enregistré</p>
+                  <p className="text-xs text-emerald-600">••••••••••••</p>
                   <p className="text-xs text-emerald-500 mt-1">Vous pouvez maintenant ajouter des colis, les lister et faire du tracking.</p>
                 </div>
               )}
@@ -246,6 +244,14 @@ export default function EaglePage() {
                       <option value="1">Oui</option>
                     </select>
                   </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 mb-1 block">Depuis le stock Eagle</label>
+                    <select value={form.from_stock} onChange={e => setForm(f => ({ ...f, from_stock: e.target.value }))}
+                      className="w-full text-sm border border-slate-200 rounded-xl px-4 py-2.5 outline-none focus:border-amber-400">
+                      <option value="1">Oui</option>
+                      <option value="0">Non</option>
+                    </select>
+                  </div>
                 </div>
                 <button onClick={handleAdd} disabled={loading || !isConnected}
                   className="mt-5 w-full py-2.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-semibold text-sm rounded-xl shadow-md shadow-amber-200 transition-colors">
@@ -280,18 +286,18 @@ export default function EaglePage() {
                   </thead>
                   <tbody>
                     {packages.map((p, i) => (
-                      <tr key={p.Code ?? p.code ?? i} className="border-b border-slate-50 hover:bg-slate-50/60 transition-colors">
-                        <td className="px-5 py-3.5 font-mono text-xs text-slate-400">{p.Code ?? p.code ?? "—"}</td>
+                      <tr key={p.code ?? i} className="border-b border-slate-50 hover:bg-slate-50/60 transition-colors">
+                        <td className="px-5 py-3.5 font-mono text-xs text-slate-400">{String(p.code ?? "—")}</td>
                         <td className="px-5 py-3.5">
-                          <p className="font-semibold text-slate-800">{p.Full_Name ?? p.fullname ?? p.nom ?? "—"}</p>
-                          <p className="text-xs text-slate-400">{p.Phone ?? p.phone ?? p.telephone ?? ""}</p>
+                          <p className="font-semibold text-slate-800">{String(p.destination ?? "—")}</p>
+                          <p className="text-xs text-slate-400">{String(p.phone ?? "")}</p>
                         </td>
-                        <td className="px-5 py-3.5 text-slate-500">{p.City ?? p.city ?? p.ville ?? "—"}</td>
-                        <td className="px-5 py-3.5 text-slate-600 max-w-[150px] truncate">{p.Product ?? p.product ?? p.produit ?? "—"}</td>
-                        <td className="px-5 py-3.5 font-bold text-slate-800">{p.COD ?? p.price ?? p.prix ?? "—"} MAD</td>
+                        <td className="px-5 py-3.5 text-slate-500">{typeof p.city === "object" ? p.city?.name ?? "—" : p.city ?? "—"}</td>
+                        <td className="px-5 py-3.5 text-slate-600 max-w-[150px] truncate">{String(p.product_name ?? "—")}</td>
+                        <td className="px-5 py-3.5 font-bold text-slate-800">{String(p.price ?? "—")} MAD</td>
                         <td className="px-5 py-3.5">
-                          <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${statusStyle(String(p.Status ?? p.State ?? p.state ?? p.etat ?? ""))}`}>
-                            {String(p.Status ?? p.State ?? p.state ?? p.etat ?? "—")}
+                          <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${statusStyle(String(p.status ?? ""))}`}>
+                            {String(p.status ?? "—")}
                           </span>
                         </td>
                       </tr>
@@ -364,26 +370,26 @@ export default function EaglePage() {
                   </thead>
                   <tbody>
                     {filteredCities.map((c, i) => (
-                      <tr key={c.ID ?? i} className="border-b border-slate-50 hover:bg-slate-50/60 transition-colors">
-                        <td className="px-5 py-3 font-medium text-slate-800">{String(c.City ?? "—")}</td>
+                      <tr key={c.id ?? i} className="border-b border-slate-50 hover:bg-slate-50/60 transition-colors">
+                        <td className="px-5 py-3 font-medium text-slate-800">{String(c.name ?? "—")}</td>
                         <td className="px-5 py-3">
                           <span className="bg-amber-50 text-amber-700 text-xs font-bold px-2.5 py-1 rounded-lg">
-                            {String(c.Delivered_Fees ?? "—")} MAD
+                            —
                           </span>
                         </td>
                         <td className="px-5 py-3">
                           <span className="bg-red-50 text-red-600 text-xs font-bold px-2.5 py-1 rounded-lg">
-                            {String(c.Returned_Fees ?? "—")} MAD
+                            —
                           </span>
                         </td>
                         <td className="px-5 py-3">
                           <span className="bg-slate-100 text-slate-500 text-xs font-bold px-2.5 py-1 rounded-lg">
-                            {String(c.Refused_Fees ?? "—")} MAD
+                            —
                           </span>
                         </td>
                         <td className="px-5 py-3">
                           <span className="bg-blue-50 text-blue-600 text-xs font-bold px-2.5 py-1 rounded-lg">
-                            {String(c.Changed_Fees ?? "—")} MAD
+                            —
                           </span>
                         </td>
                       </tr>

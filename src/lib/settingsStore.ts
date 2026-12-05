@@ -3,7 +3,7 @@
 
 export type UserSettings = {
   ameex?: { apiId: string; apiKey: string };
-  eagle?: { tk: string; sk: string };
+  eagle?: { apiToken: string };
   shopify?: { store: string; apiKey: string };
   facebook?: { accessToken: string };
   tiktok?: { accessToken: string };

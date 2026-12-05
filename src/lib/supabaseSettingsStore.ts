@@ -2,7 +2,7 @@
 import { supabase } from "./supabase";
 
 export type UserSettings = {
-  eagle?: { tk: string; sk: string };
+  eagle?: { apiToken: string };
   shopify?: { store: string; apiKey: string };
   facebook?: { accessToken: string };
   tiktok?: { accessToken: string };
