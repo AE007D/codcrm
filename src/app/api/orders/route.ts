@@ -7,7 +7,7 @@ import {
   deleteOrder,
 } from "@/lib/supabaseOrderStore";
 import { sendPushToWorkspace } from "@/app/api/push/route";
-import { getProducts } from "@/lib/supabaseProductStore";
+import { getProducts, updateProduct } from "@/lib/supabaseProductStore";
 import { getSettings } from "@/lib/supabaseSettingsStore";
 import { supabase } from "@/lib/supabase";
 import crypto from "crypto";
@@ -91,13 +91,32 @@ export async function PATCH(request: NextRequest) {
 
   const { data: currentRow } = await supabase
     .from("crm_orders")
-    .select("status, product")
+    .select("status, product, quantity")
     .eq("id", id)
     .eq("workspace_id", user.workspaceId)
     .maybeSingle();
 
   const updated = await updateOrderFields(id, user.workspaceId, patch);
   if (!updated) return NextResponse.json({ error: "Commande introuvable." }, { status: 404 });
+
+  // Deduct CRM stock only after Eagle accepts the parcel and returns tracking.
+  let stockDeducted: boolean | undefined;
+  if (patch.status === "expédié" && patch.carrierName === "eagle" && patch.carrierTracking && currentRow?.status !== "expédié") {
+    const productName = String(currentRow?.product ?? updated.product ?? "").trim().toLocaleLowerCase();
+    const products = await getProducts(user.workspaceId);
+    const matches = products.filter(product => product.name.trim().toLocaleLowerCase() === productName);
+    if (matches.length === 1) {
+      const product = matches[0];
+      const quantity = Math.max(1, Number(currentRow?.quantity ?? updated.quantity) || 1);
+      const savedProduct = await updateProduct(product.id, user.workspaceId, {
+        stock: Math.max(0, Number(product.stock) - quantity),
+      });
+      stockDeducted = Boolean(savedProduct);
+    } else {
+      // Do not deduct from a wrong item if the product name is missing or duplicated.
+      stockDeducted = false;
+    }
+  }
 
   if (patch.status === "livré" && currentRow?.status !== "livré") {
     try {
@@ -133,7 +152,7 @@ export async function PATCH(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, order: updated });
+  return NextResponse.json({ ok: true, order: updated, ...(stockDeducted !== undefined ? { stockDeducted } : {}) });
 }
 
 export async function DELETE(request: NextRequest) {
