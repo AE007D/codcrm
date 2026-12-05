@@ -771,15 +771,17 @@ export default function CommandesPage() {
               change: "0",
               openpackage: "1",
               try_on: "0",
-              from_stock: "1",
+              // This order ships from COD CRM inventory, not Eagle warehouse stock.
+              from_stock: "0",
               internal_id: order.orderNumber || order.id.slice(-8),
             }),
           });
         }
         const data = await res.json();
-        const trackingCode = data.code_shipment ?? data.code ?? data.CODE ?? data.tracking ?? data.barcode ?? data.id ?? data.parcel_id ?? null;
-        const eagleOk = String(data?.code ?? "").toLowerCase() === "ok" || data?.message?.toLowerCase?.()?.includes("success") || data?.status?.toLowerCase?.()?.includes("success");
-        const ok = res.ok && (trackingCode != null || eagleOk);
+        // Eagle documents `code: "ok"` and `code_shipment` for a created parcel.
+        // A generic success message or unrelated `id` is not enough to ship locally.
+        const trackingCode = data.code_shipment ?? data.tracking ?? data.barcode ?? null;
+        const ok = res.ok && String(data?.code ?? "").toLowerCase() === "ok" && typeof trackingCode === "string" && trackingCode.trim().length > 0;
         if (ok) {
           const patchBody: Record<string, unknown> = { id: order.id, status: "expédié", carrierName: "eagle" };
           if (trackingCode) patchBody.carrierTracking = String(trackingCode);
@@ -816,8 +818,10 @@ export default function CommandesPage() {
           return `${apiMsg} — ${JSON.stringify(data).slice(0, 100)}`;
         })();
         const msgDetail = ok
-          ? `Envoyé ✓ ${trackingCode ?? ""}`
-          : `${friendlyEagleMsg || JSON.stringify(data).slice(0, 100)}`;
+          ? `Envoyé ✓ ${trackingCode}`
+          : String(data?.code ?? "").toLowerCase() === "ok" && !trackingCode
+            ? `Eagle a répondu OK sans code de suivi. Vérifiez Eagle avant toute nouvelle tentative. Réponse: ${JSON.stringify(data).slice(0, 160)}`
+            : `${friendlyEagleMsg || "Eagle did not confirm parcel creation."} | response: ${JSON.stringify(data).slice(0, 180)}`;
         results.push({ id: order.id, ok, msg: msgDetail });
       } catch (e) {
         results.push({ id: order.id, ok: false, msg: String(e) });
