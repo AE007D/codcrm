@@ -782,19 +782,24 @@ export default function CommandesPage() {
         // A generic success message or unrelated `id` is not enough to ship locally.
         const trackingCode = data.code_shipment ?? data.tracking ?? data.barcode ?? null;
         const ok = res.ok && String(data?.code ?? "").toLowerCase() === "ok" && typeof trackingCode === "string" && trackingCode.trim().length > 0;
+        let saveData: Record<string, unknown> = {};
         if (ok) {
-          const patchBody: Record<string, unknown> = { id: order.id, status: "expédié", carrierName: "eagle" };
-          if (trackingCode) patchBody.carrierTracking = String(trackingCode);
-          fetch("/api/orders", {
+          const patchBody: Record<string, unknown> = { id: order.id, status: "expédié", carrierName: "eagle", carrierTracking: trackingCode };
+          const saved = await fetch("/api/orders", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(patchBody),
-          }).catch(() => {});
+          });
+          saveData = await saved.json().catch(() => ({})) as Record<string, unknown>;
+          if (!saved.ok) {
+            results.push({ id: order.id, ok: false, msg: `Eagle created ${trackingCode}, but COD CRM could not save it. Do not resend; check tracking.` });
+            continue;
+          }
           setOrders(prev => prev.map(o => o.id === order.id
-            ? { ...o, status: "expédié", carrierName: "eagle", ...(trackingCode ? { carrierTracking: String(trackingCode) } : {}) }
+            ? { ...o, status: "expédié", carrierName: "eagle", carrierTracking: trackingCode }
             : o));
           setDrawer(prev => prev?.id === order.id
-            ? { ...prev, status: "expédié", carrierName: "eagle", ...(trackingCode ? { carrierTracking: String(trackingCode) } : {}) }
+            ? { ...prev, status: "expédié", carrierName: "eagle", carrierTracking: trackingCode }
             : prev);
         }
         // Show full response detail for debugging
@@ -818,7 +823,7 @@ export default function CommandesPage() {
           return `${apiMsg} — ${JSON.stringify(data).slice(0, 100)}`;
         })();
         const msgDetail = ok
-          ? `Envoyé ✓ ${trackingCode}`
+          ? `Envoyé ✓ ${trackingCode}${saveData.stockDeducted === false ? " — parcel created; CRM stock needs checking" : ""}`
           : String(data?.code ?? "").toLowerCase() === "ok" && !trackingCode
             ? `Eagle a répondu OK sans code de suivi. Vérifiez Eagle avant toute nouvelle tentative. Réponse: ${JSON.stringify(data).slice(0, 160)}`
             : `${friendlyEagleMsg || "Eagle did not confirm parcel creation."} | response: ${JSON.stringify(data).slice(0, 180)}`;
