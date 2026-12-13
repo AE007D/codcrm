@@ -8,6 +8,16 @@ import Sidebar from "@/components/Sidebar";
 import { useLang } from "@/lib/i18n";
 
 
+function syncDue(key:string,force=false) {
+  const now=Date.now();
+  try {
+    const last=Number(localStorage.getItem(key));
+    if(!force && last>0 && now>=last && now-last<300000) return false;
+    localStorage.setItem(key,String(now));
+  } catch { /* Browser storage disabled; interval still limits checks. */ }
+  return true;
+}
+
 type EagleRow = Record<string, unknown>;
 function eagleRows(value: unknown, depth = 0): EagleRow[] {
   if (!value || typeof value !== "object" || depth > 5) return [];
@@ -238,6 +248,7 @@ export default function CommandesPage() {
     ]).then(([productsData, meData]) => {
       if (productsData?.products) setCatalog(productsData.products);
       if (meData?.role) {
+        setSyncKey("eagle:v2:"+meData.id);
         setUserRole(meData.role);
         // For agents: record which product names are assigned to them
         if (meData.role === "agent" && productsData?.products) {
@@ -283,6 +294,7 @@ export default function CommandesPage() {
 
 
   // Current user role — null while loading, so isAdmin is never wrong before fetch completes
+  const [syncKey,setSyncKey]=useState("");
   const [userRole, setUserRole] = useState<"admin" | "agent" | "viewer" | null>(null);
   const [agentProductFilter, setAgentProductFilter] = useState<string[] | null>(null);
   const isAdmin = userRole === "admin";
@@ -371,7 +383,8 @@ export default function CommandesPage() {
   const lastRecovery = useRef(0);
   useEffect(() => {
     if (!isAdmin || shipping || !orders.some(o => o.status === "confirmé" && !o.carrierTracking)) return;
-    if (Date.now() - lastRecovery.current < 120000) return;
+    if (!syncKey || Date.now() - lastRecovery.current < 300000) return;
+    if (!syncDue(syncKey+":pickup",lastRecovery.current===0 && retrySync>0)) return;
     lastRecovery.current = Date.now();
     async function recoverPickup() {
       const settings = await fetch("/api/settings").then(r => r.json());
@@ -410,9 +423,9 @@ export default function CommandesPage() {
       setReport("Ramassage : " + sources[0].info + " · Liste : " + sources[1].info + " · " + matches.size + " correspondances · " + count + " mises à jour" + (errors.length ? " · Échec CRM HTTP " + [...new Set(errors)].join(", ") : ""));
     }
     recoverPickup().catch(() => setReport("Erreur de synchronisation Eagle"));
-  }, [orders, isAdmin, shipping, userRole, retrySync]);
+  }, [orders, isAdmin, shipping, userRole, retrySync, syncKey]);
 
-  const autoSyncDoneRef = useRef<boolean>(false);
+
 
   useEffect(() => {
     fetchOrders();
@@ -685,9 +698,12 @@ export default function CommandesPage() {
   useEffect(()=>{ordersRef.current=orders;},[orders]);
   const runEagleSync = useCallback(async (history: boolean) => {
     if(running.current || !isAdmin) return;
+    if(!history && (!syncKey || document.hidden || !ordersRef.current.some(o=>o.status==="expédié" && (!o.carrierName || o.carrierName==="eagle")) || !syncDue(syncKey+":active"))) return;
     running.current=true;
-    setSyncingEagle(true);
-    setAuditReport("Vérification Eagle en cours…");
+    if(history){
+      setSyncingEagle(true);
+      setAuditReport("Vérification Eagle en cours…");
+    }
     try {
       const apiToken=(await fetch("/api/settings",{cache:"no-store"}).then(r=>r.json())).settings?.eagle?.apiToken;
       if(!apiToken) throw new Error("Token Eagle absent");
@@ -731,7 +747,7 @@ export default function CommandesPage() {
         else if(o.status==="confirmé" && /^(nouveau|new|en transit|en cours de livraison|ramasse|en attente de ramassage)$/.test(label)) status="expédié";
         if(o.status==="livré" && status!=="livré") throw new Error();
         if(status!==o.status || state!==o.carrierStatus || code!==o.carrierTracking || !o.carrierName) {
-          const res=await fetch("/api/orders",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:o.id,status,carrierTracking:code,carrierStatus:state,carrierName:"eagle",eagleAudit:true})});
+          const res=await fetch("/api/orders",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:o.id,status,carrierTracking:code,carrierStatus:state,carrierName:"eagle",eagleAudit:history})});
           if(!res.ok || !(await res.json()).ok) throw new Error();
           changed++;
           invalidateCache("/api/orders");
@@ -740,25 +756,26 @@ export default function CommandesPage() {
       }
       for(let i=0;i<todo.length;i+=5){
         await Promise.all(todo.slice(i,i+5).map(o=>check(o).catch(()=>{unresolved.push(o.orderNumber||o.id)})));
-        setAuditReport("Eagle · "+(checked+unresolved.length)+" / "+todo.length);
+        if(history) setAuditReport("Eagle · "+(checked+unresolved.length)+" / "+todo.length);
       }
       if(changed) await fetchOrders();
+      if(!history) return;
       const res=await fetch("/api/payment-requests/eagle-audit",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
       const audit=await res.json();
       if(!res.ok) throw new Error(audit.error||"Commissions non vérifiées");
       setAuditReport("Eagle · "+checked+" vérifiées · "+changed+" mises à jour · "+audit.created+" commissions créées · "+audit.linked+" déjà liées"+
         (unresolved.length?" · Suivi à vérifier : "+unresolved.join(", "):"")+
         (audit.review.length?" · Commissions à vérifier : "+audit.review.join(", "):""));
-    } catch(e){setAuditReport("Vérification incomplète · "+String(e).slice(0,120));}
+    } catch(e){if(history) setAuditReport("Vérification incomplète · "+String(e).slice(0,120));}
     finally {running.current=false;setSyncingEagle(false);}
-  },[isAdmin,fetchOrders]);
+  },[isAdmin,fetchOrders,syncKey]);
 
   useEffect(()=>{
     if(!isAdmin || !orders.length) return;
-    if(!autoSyncDoneRef.current){autoSyncDoneRef.current=true;void runEagleSync(true);}
+    void runEagleSync(false);
     const timer=setInterval(()=>void runEagleSync(false),300000);
     return ()=>clearInterval(timer);
-  },[isAdmin,orders.length,runEagleSync]);
+  },[isAdmin,orders.length>0,runEagleSync]);
 
   // Send selected orders to carrier
   async function sendToCarrier(overrideIds?: Set<string>) {
@@ -951,7 +968,7 @@ export default function CommandesPage() {
             </div>
           )}
           {isAdmin && <div className="mb-3 rounded-xl border bg-white p-3 text-sm text-slate-700">
-            <button className="mr-3 rounded-lg bg-slate-900 px-3 py-2 text-white" disabled={syncingEagle || shipping} onClick={()=>void runEagleSync(true)}>Vérifier Eagle et commissions depuis le 05/12/2026</button>
+            <button className="mr-3 rounded-lg bg-slate-900 px-3 py-2 text-white" disabled={syncingEagle || shipping} onClick={()=>void runEagleSync(true)}>Vérifier l’historique Eagle et les commissions</button>
             <span className="break-words" role="status">{auditReport}</span>
           </div>}
           {/* Pipeline counters */}
