@@ -14,7 +14,7 @@ function eagleRows(value: unknown, depth = 0): EagleRow[] {
   if (Array.isArray(value)) return value.flatMap(v => eagleRows(v, depth + 1));
   const row = value as EagleRow;
   return [row, ...Object.entries(row).flatMap(([key,v]) =>
-    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking)$/i.test(key) ? eagleRows(v, depth+1) : [])];
+    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking|listcolis|colisramassage|rows|records|results|packageslist|parcelslist|\d+)$/i.test(key) ? eagleRows(v, depth+1) : [])];
 }
 function field(row: EagleRow, pattern: RegExp) {
   for (const [key,value] of Object.entries(row)) {
@@ -23,7 +23,7 @@ function field(row: EagleRow, pattern: RegExp) {
   return "";
 }
 function tracking(row: EagleRow, list = false) {
-  const code = field(row,/^(codeshipment|shipmentcode|tracking(code|number)?|barcode|codecolis|parcelcode|numsuivi)$/i) || (list ? field(row,/^code$/i) : "");
+  const code = field(row,/^(codeshipment|shipmentcode|tracking(code|number)?|barcode|codecolis|coliscode|trackingid|tracknumber|parcelcode|numsuivi)$/i) || (list ? field(row,/^code$/i) : "");
   return /^(?!ok$|success$|false$|true$|error$|null$|undefined$)[a-z0-9][a-z0-9._/-]{3,99}$/i.test(code) ? code : "";
 }
 function createdCode(data: unknown) {
@@ -33,13 +33,13 @@ function createdCode(data: unknown) {
   return codes.size === 1 ? [...codes][0] : "";
 }
 function eagleMatches(orders: Order[], rows: EagleRow[]) {
-  const phone = (v: string) => v.replace(/\D/g,"").replace(/^(00)?212/,"0");
+  const phone = (v: string) => v.replace(/\D/g,"").replace(/^(00)?212/,"0").replace(/^([567]\d{8})$/, "0$1");
   const ref = (o: Order) => (o.orderNumber || o.id.slice(-8)).trim();
   const matches = new Map<string,Set<string>>();
   for (const r of rows) {
     const code = tracking(r,true);
-    const id = field(r,/^internalid$/i) || field(r,/^note$/i);
-    const tel = phone(field(r,/^(phone|telephone|tel|gsm)$/i));
+    const id = field(r,/^internalid$/i) || field(r,/^(note|notes|commentaire|orderreference|ordernumber)$/i);
+    const tel = phone(field(r,/^(phone|telephone|tel|gsm|mobile|recipientphone|customerphone|phonenumber|telclient)$/i));
     if (!code || !id || !/^0\d{9}$/.test(tel)) continue;
     const found = orders.filter(o => ref(o) === id && phone(o.phone) === tel);
     if (found.length !== 1) continue;
@@ -366,6 +366,8 @@ export default function CommandesPage() {
   }, []);
 
   // Read the pickup queue only. Never submit a parcel during reconciliation.
+  const [report, setReport] = useState("");
+  const [retrySync, setRetrySync] = useState(0);
   const lastRecovery = useRef(0);
   useEffect(() => {
     if (!isAdmin || shipping || !orders.some(o => o.status === "confirmé" && !o.carrierTracking)) return;
@@ -374,27 +376,41 @@ export default function CommandesPage() {
     async function recoverPickup() {
       const settings = await fetch("/api/settings").then(r => r.json());
       const apiToken = settings.settings?.eagle?.apiToken;
-      if (!apiToken) return;
-      const pickup = await fetch("/api/eagle", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "pickupList", apiToken }),
-      });
-      if (!pickup.ok) return;
-      const matches = eagleMatches(orders, eagleRows(await pickup.json()));
+      if (!apiToken) { setReport("Token Eagle absent"); return; }
+      setReport("Vérification en cours…");
+      const sources = await Promise.all(["pickupList","list"].map(async action => {
+        try {
+          const res = await fetch("/api/eagle", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, apiToken }),
+          });
+          if (!res.ok) return { rows: [], info: "HTTP " + res.status };
+          const rows = eagleRows(await res.json()).filter(r => tracking(r,true));
+          const usable = rows.filter(r => field(r,/^(internalid|note|notes|commentaire|orderreference|ordernumber)$/i));
+          return {rows, info: rows.length + " colis, " + usable.length + " avec référence"};
+        } catch { return {rows: [],info: "indisponible"}; }
+      }));
+      const active = sources[1].rows.filter(r => /^(nouveau|nouvelle|new|en attente de ramassage|attente ramassage|ramassé|en transit|expédié|en cours de livraison)$/i.test(field(r,/^(status|state|etat)$/i)));
+      const matches = eagleMatches(orders, [...sources[0].rows,...active]);
+      let count = 0;
+      const errors: number[] = [];
       for (const [id, carrierTracking] of matches) {
         const saved = await fetch("/api/orders", {
           method: "PATCH", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({id, carrierName: "eagle", carrierTracking, status: "expédié", recoverEagle: true}),
         });
+        if (!saved.ok) errors.push(saved.status);
         if (saved.ok) {
+          count++;
           invalidateCache("/api/orders");
           setOrders(prev => prev.map(o => o.id === id && o.status === "confirmé"
             ? {...o, carrierName: "eagle", carrierTracking, status: "expédié"} : o));
         }
       }
+      setReport("Ramassage : " + sources[0].info + " · Liste : " + sources[1].info + " · " + matches.size + " correspondances · " + count + " mises à jour" + (errors.length ? " · Échec CRM HTTP " + [...new Set(errors)].join(", ") : ""));
     }
-    recoverPickup().catch(() => console.warn("Eagle pickup reconciliation unavailable"));
-  }, [orders, isAdmin, shipping]);
+    recoverPickup().catch(() => setReport("Erreur de synchronisation Eagle"));
+  }, [orders, isAdmin, shipping, userRole, retrySync]);
 
   const autoSyncDoneRef = useRef<boolean>(false);
 
@@ -990,6 +1006,12 @@ export default function CommandesPage() {
         </header>
 
         <main className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-4 lg:p-8">
+          {filter === "confirmé" && isAdmin && (
+            <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border bg-white p-3 text-sm text-slate-700">
+              <button disabled={shipping || report === "Vérification en cours…"} className="rounded-lg bg-blue-600 px-3 py-2 text-white" onClick={() => { lastRecovery.current = 0; setRetrySync(v=>v+1); }}>Vérifier Eagle sans renvoi</button>
+              <span role="status">{report || "Aucune commande à vérifier sans code de suivi."}</span>
+            </div>
+          )}
           {/* Pipeline counters */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 lg:gap-3 mb-5">
             {PIPELINE.map(s => {
