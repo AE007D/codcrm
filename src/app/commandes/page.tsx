@@ -14,7 +14,7 @@ function eagleRows(value: unknown, depth = 0): EagleRow[] {
   if (Array.isArray(value)) return value.flatMap(v => eagleRows(v, depth + 1));
   const row = value as EagleRow;
   return [row, ...Object.entries(row).flatMap(([key,v]) =>
-    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking|listcolis|colisramassage|rows|records|results|packageslist|parcelslist|\d+)$/i.test(key) ? eagleRows(v, depth+1) : [])];
+    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking|listcolis|colisramassage|rows|records|results|packageslist|parcelslist|\d+)$/i.test(key.replace(/[_ -]/g,"")) ? eagleRows(v, depth+1) : [])];
 }
 function field(row: EagleRow, pattern: RegExp) {
   for (const [key,value] of Object.entries(row)) {
