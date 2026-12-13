@@ -149,11 +149,16 @@ export async function updateOrderFields(
   if (patch.totalPrice !== undefined) dbPatch.total_price = patch.totalPrice;
   if (patch.quantity !== undefined) dbPatch.quantity = patch.quantity;
 
-  const { data, error } = await supabase
+  let query = supabase
     .from("crm_orders")
     .update(dbPatch)
     .eq("id", id)
-    .eq("workspace_id", workspaceId)
+    .eq("workspace_id", workspaceId);
+  // Only one concurrent recovery can claim a confirmed order and deduct stock.
+  if (patch.status === "expédié" && patch.carrierName === "eagle" && patch.carrierTracking && "recoverEagle" in patch && patch.recoverEagle === true) {
+    query = query.eq("status", "confirmé").or("carrier_tracking.is.null,carrier_tracking.eq.\"\"");
+  }
+  const { data, error } = await query
     .select()
     .maybeSingle();
   if (error) { console.error("updateOrderFields:", error.message); return null; }
