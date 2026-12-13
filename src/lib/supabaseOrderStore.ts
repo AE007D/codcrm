@@ -55,13 +55,15 @@ function rowToOrder(row: any): CrmOrder {
 }
 
 export async function getOrdersByWorkspace(workspaceId: string): Promise<CrmOrder[]> {
-  const { data, error } = await supabase
-    .from("crm_orders")
-    .select("*")
-    .eq("workspace_id", workspaceId)
-    .order("received_at", { ascending: false });
-  if (error) { console.error("getOrdersByWorkspace:", error.message); return []; }
-  return (data ?? []).map(rowToOrder);
+  const rows: CrmOrder[] = [];
+  for (let i=0;;i+=500) {
+    const {data,error} = await supabase.from("crm_orders").select("*")
+      .eq("workspace_id",workspaceId).order("received_at",{ascending:false})
+      .order("id").range(i,i+499);
+    if(error) throw new Error("Lecture des commandes impossible");
+    rows.push(...data.map(rowToOrder));
+    if(data.length<500) return rows;
+  }
 }
 
 export async function upsertOrder(order: Omit<CrmOrder, never>): Promise<CrmOrder | null> {
