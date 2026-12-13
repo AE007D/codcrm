@@ -91,7 +91,7 @@ export async function PATCH(request: NextRequest) {
 
   const { data: currentRow } = await supabase
     .from("crm_orders")
-    .select("status, product, quantity")
+    .select("status, product, quantity, received_at")
     .eq("id", id)
     .eq("workspace_id", user.workspaceId)
     .maybeSingle();
@@ -118,7 +118,10 @@ export async function PATCH(request: NextRequest) {
     }
   }
 
-  if (patch.status === "livré" && currentRow?.status !== "livré") {
+  // Admin reconciliation checks legacy commissions in bulk after syncing.
+  const bulkAudit = user.role === "admin" && patch.eagleAudit === true && patch.carrierName === "eagle"
+    && Date.parse(currentRow?.received_at ?? "") >= Date.parse("2026-12-05T00:00:00Z");
+  if (!bulkAudit && patch.status === "livré" && currentRow?.status !== "livré") {
     try {
       const [products, settings] = await Promise.all([
         getProducts(user.workspaceId),
