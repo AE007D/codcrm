@@ -7,6 +7,56 @@ import { cachedFetch, invalidateCache } from "@/lib/clientCache";
 import Sidebar from "@/components/Sidebar";
 import { useLang } from "@/lib/i18n";
 
+
+type EagleRow = Record<string, unknown>;
+function eagleRows(value: unknown, depth = 0): EagleRow[] {
+  if (!value || typeof value !== "object" || depth > 5) return [];
+  if (Array.isArray(value)) return value.flatMap(v => eagleRows(v, depth + 1));
+  const row = value as EagleRow;
+  return [row, ...Object.entries(row).flatMap(([key,v]) =>
+    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking)$/i.test(key) ? eagleRows(v, depth+1) : [])];
+}
+function field(row: EagleRow, pattern: RegExp) {
+  for (const [key,value] of Object.entries(row)) {
+    if (pattern.test(key.replace(/[_ -]/g,"")) && (typeof value === "string" || typeof value === "number") && String(value).trim()) return String(value).trim();
+  }
+  return "";
+}
+function tracking(row: EagleRow, list = false) {
+  const code = field(row,/^(codeshipment|shipmentcode|tracking(code|number)?|barcode|codecolis|parcelcode|numsuivi)$/i) || (list ? field(row,/^code$/i) : "");
+  return /^(?!ok$|success$|false$|true$|error$|null$|undefined$)[a-z0-9][a-z0-9._/-]{3,99}$/i.test(code) ? code : "";
+}
+function createdCode(data: unknown) {
+  const rows = eagleRows(data);
+  if (rows.some(r => r.success === false || r.ok === false || r.error || /^(false|0|ko|error|failed|failure|rejected|erreur|4\d\d|5\d\d)$/i.test(field(r,/^(code|status|success)$/i)))) return "";
+  const codes = new Set(rows.map(r => tracking(r)).filter(Boolean));
+  return codes.size === 1 ? [...codes][0] : "";
+}
+function eagleMatches(orders: Order[], rows: EagleRow[]) {
+  const phone = (v: string) => v.replace(/\D/g,"").replace(/^(00)?212/,"0");
+  const ref = (o: Order) => (o.orderNumber || o.id.slice(-8)).trim();
+  const matches = new Map<string,Set<string>>();
+  for (const r of rows) {
+    const code = tracking(r,true);
+    const id = field(r,/^internalid$/i) || field(r,/^note$/i);
+    const tel = phone(field(r,/^(phone|telephone|tel|gsm)$/i));
+    if (!code || !id || !/^0\d{9}$/.test(tel)) continue;
+    const found = orders.filter(o => ref(o) === id && phone(o.phone) === tel);
+    if (found.length !== 1) continue;
+    const key = found[0].id;
+    if (!matches.has(key)) matches.set(key,new Set());
+    matches.get(key)!.add(code);
+  }
+  const result = new Map<string,string>();
+  for (const o of orders) {
+    const codes = matches.get(o.id);
+    if (o.status !== "confirmé" || o.carrierTracking || (o.carrierName && o.carrierName !== "eagle") || codes?.size !== 1) continue;
+    const code = [...codes][0];
+    if (!orders.some(x => x.carrierTracking === code) && [...matches.values()].filter(set => set.has(code)).length === 1) result.set(o.id,code);
+  }
+  return result;
+}
+
 type OrderStatus = "nouveau" | "confirmé" | "annulé" | "injoignable" | "fausse" | "expédié" | "livré" | "retourné";
 
 type Order = {
@@ -314,6 +364,37 @@ export default function CommandesPage() {
       })));
     } catch { /* silent */ }
   }, []);
+
+  // Read the pickup queue only. Never submit a parcel during reconciliation.
+  const lastRecovery = useRef(0);
+  useEffect(() => {
+    if (!isAdmin || shipping || !orders.some(o => o.status === "confirmé" && !o.carrierTracking)) return;
+    if (Date.now() - lastRecovery.current < 120000) return;
+    lastRecovery.current = Date.now();
+    async function recoverPickup() {
+      const settings = await fetch("/api/settings").then(r => r.json());
+      const apiToken = settings.settings?.eagle?.apiToken;
+      if (!apiToken) return;
+      const pickup = await fetch("/api/eagle", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pickupList", apiToken }),
+      });
+      if (!pickup.ok) return;
+      const matches = eagleMatches(orders, eagleRows(await pickup.json()));
+      for (const [id, carrierTracking] of matches) {
+        const saved = await fetch("/api/orders", {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({id, carrierName: "eagle", carrierTracking, status: "expédié", recoverEagle: true}),
+        });
+        if (saved.ok) {
+          invalidateCache("/api/orders");
+          setOrders(prev => prev.map(o => o.id === id && o.status === "confirmé"
+            ? {...o, carrierName: "eagle", carrierTracking, status: "expédié"} : o));
+        }
+      }
+    }
+    recoverPickup().catch(() => console.warn("Eagle pickup reconciliation unavailable"));
+  }, [orders, isAdmin, shipping]);
 
   const autoSyncDoneRef = useRef<boolean>(false);
 
@@ -778,13 +859,11 @@ export default function CommandesPage() {
           });
         }
         const data = await res.json();
-        // Eagle documents `code: "ok"` and `code_shipment` for a created parcel.
-        // A generic success message or unrelated `id` is not enough to ship locally.
-        const trackingCode = data.code_shipment ?? data.tracking ?? data.barcode ?? null;
-        const ok = res.ok && String(data?.code ?? "").toLowerCase() === "ok" && typeof trackingCode === "string" && trackingCode.trim().length > 0;
+        const trackingCode = res.ok ? createdCode(data) : "";
+        const ok = Boolean(trackingCode);
         let saveData: Record<string, unknown> = {};
         if (ok) {
-          const patchBody: Record<string, unknown> = { id: order.id, status: "expédié", carrierName: "eagle", carrierTracking: trackingCode };
+          const patchBody: Record<string, unknown> = { id: order.id, recoverEagle: order.status === "confirmé" && !order.carrierTracking, status: "expédié", carrierName: "eagle", carrierTracking: trackingCode };
           const saved = await fetch("/api/orders", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
@@ -795,6 +874,7 @@ export default function CommandesPage() {
             results.push({ id: order.id, ok: false, msg: `Eagle created ${trackingCode}, but COD CRM could not save it. Do not resend; check tracking.` });
             continue;
           }
+          invalidateCache("/api/orders");
           setOrders(prev => prev.map(o => o.id === order.id
             ? { ...o, status: "expédié", carrierName: "eagle", carrierTracking: trackingCode }
             : o));
