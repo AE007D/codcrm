@@ -1,3 +1,4 @@
+import { sourceRouter } from "@/lib/orderAssignment";
 import { NextRequest, NextResponse } from "next/server";
 import { getRequestUser } from "@/lib/getRequestUser";
 import {
@@ -20,7 +21,14 @@ export async function GET() {
   const user = await getRequestUser();
   if (!user) return NextResponse.json({ error: "Non authentifié." }, { status: 401 });
   const [rows, settings] = await Promise.all([getOrdersByWorkspace(user.workspaceId), getSettings(user.workspaceId)]);
-  const assignments = (settings.orderAssignments ?? {}) as OrderAssignments;
+  const {data: team,error} = await supabase.from("crm_users").select("id,name,role,active").eq("workspace_id",user.workspaceId);
+  if(error) return NextResponse.json({error:"Équipe indisponible"},{status:503});
+  const route=sourceRouter(team);
+  const assignments: OrderAssignments = {...((settings.orderAssignments ?? {}) as OrderAssignments)};
+  for(const row of rows) {
+    const target=route(row.source,row.receivedAt);
+    if(target) assignments[row.id]=target;
+  }
   const orders = rows.filter(order => user.role !== "agent" || !assignments[order.id] || assignments[order.id].agentId === user.id)
     .map(order => ({ ...order, assignedAgentId: assignments[order.id]?.agentId, assignedAgentName: assignments[order.id]?.agentName }));
   return NextResponse.json({ orders }, {
@@ -133,7 +141,9 @@ export async function PATCH(request: NextRequest) {
         type CR = { boutiqueNom: string; agentId: string; agentName: string; commissionAmount: number };
         const commissions = (settings.productCommissions as Record<string, CR>) ?? {};
         const commission = commissions[matched.id];
-        const assignment = (settings.orderAssignments as OrderAssignments | undefined)?.[id];
+        const {data: team,error} = await supabase.from("crm_users").select("id,name,role,active").eq("workspace_id",user.workspaceId);
+        if(error) throw error;
+        const assignment = sourceRouter(team)(updated.source, updated.receivedAt) ?? (settings.orderAssignments as OrderAssignments | undefined)?.[id];
         const agentId = assignment?.agentId ?? commission?.agentId;
         const agentName = assignment?.agentName ?? commission?.agentName;
         if (agentId && commission?.commissionAmount > 0) {

@@ -1,3 +1,4 @@
+import { sourceRouter } from "@/lib/orderAssignment";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getRequestUser } from "@/lib/getRequestUser";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 async function inspect(workspaceId: string) {
   const [settingsResult, orderResult, paymentResult, productResult, userResult] = await Promise.all([
     supabase.from("crm_settings").select("settings").eq("workspace_id", workspaceId).single(),
-    supabase.from("crm_orders").select("id,order_number,product,status,received_at").eq("workspace_id", workspaceId).eq("status", "livré"),
+    supabase.from("crm_orders").select("id,order_number,product,status,received_at,source").eq("workspace_id", workspaceId).eq("status", "livré"),
     supabase.from("crm_payment_requests").select("id,message,amount,status,agent_id,agent_name,created_at").eq("workspace_id", workspaceId),
     supabase.from("crm_products").select("id,name").eq("owner_id", workspaceId),
     supabase.from("crm_users").select("id,name,active,role").eq("workspace_id", workspaceId),
@@ -35,8 +36,11 @@ async function inspect(workspaceId: string) {
   const orders = (orderResult.data ?? []).map(row => ({ id: row.id, orderNumber: row.order_number,
     product: row.product ?? "", status: row.status, receivedAt: row.received_at ?? "" }));
   const requests = paymentResult.data ?? [];
+  const assignments: OrderAssignments = {...(settings.orderAssignments ?? {})};
+  const route=sourceRouter(userResult.data ?? []);
+  for(const o of orderResult.data ?? []) {const target=route(o.source,o.received_at); if(target) assignments[o.id]=target;}
   const plan = planCommissionReconciliation(workspaceId, orders, requests,
-    (settings.orderAssignments ?? {}) as OrderAssignments, settings.orderCommissionRequests ?? {}, defaults);
+    assignments, settings.orderCommissionRequests ?? {}, defaults);
   for (const update of plan.updates) {
     const member = userResult.data?.find(row => row.id === update.agentId && row.active && row.role !== "viewer");
     if (!member) throw new Error("Un agent affecté est introuvable ou inactif.");
