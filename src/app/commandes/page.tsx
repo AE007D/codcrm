@@ -14,7 +14,7 @@ function eagleRows(value: unknown, depth = 0): EagleRow[] {
   if (Array.isArray(value)) return value.flatMap(v => eagleRows(v, depth + 1));
   const row = value as EagleRow;
   return [row, ...Object.entries(row).flatMap(([key,v]) =>
-    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking|listcolis|colisramassage|rows|records|results|packageslist|parcelslist|\d+)$/i.test(key.replace(/[_ -]/g,"")) ? eagleRows(v, depth+1) : [])];
+    /^(data|result|response|parcel|colis?|shipment|packages|items|parcels|shipments|list|tracking|history|events|historique|listcolis|colisramassage|rows|records|results|packageslist|parcelslist|\d+)$/i.test(key.replace(/[_ -]/g,"")) ? eagleRows(v, depth+1) : [])];
 }
 function field(row: EagleRow, pattern: RegExp) {
   for (const [key,value] of Object.entries(row)) {
@@ -679,148 +679,86 @@ export default function CommandesPage() {
     }
   }
 
-  // Shared Eagle sync core — silent=true suppresses toast unless ≥1 update
-  const runEagleSync = useCallback(async (silent: boolean) => {
+  const [auditReport,setAuditReport]=useState("");
+  const running = useRef(false);
+  const ordersRef = useRef(orders);
+  useEffect(()=>{ordersRef.current=orders;},[orders]);
+  const runEagleSync = useCallback(async (history: boolean) => {
+    if(running.current || !isAdmin) return;
+    running.current=true;
     setSyncingEagle(true);
+    setAuditReport("Vérification Eagle en cours…");
     try {
-      const s = await fetch("/api/settings").then(r => r.json()).then(d => d.settings ?? {}).catch(() => ({}));
-      const creds = s.eagle;
-      if (!creds?.tk || !creds?.sk) {
-        if (!silent) showToast("Identifiants Eagle Express non configurés", false);
-        setSyncingEagle(false);
-        return;
+      const apiToken=(await fetch("/api/settings",{cache:"no-store"}).then(r=>r.json())).settings?.eagle?.apiToken;
+      if(!apiToken) throw new Error("Token Eagle absent");
+      async function read(action:string,code?:string) {
+        const res=await fetch("/api/eagle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,apiToken,code}),signal:AbortSignal.timeout(15000)});
+        if(!res.ok) throw new Error("Eagle HTTP "+res.status);
+        return eagleRows(await res.json());
       }
-
-      // Eagle track.php returns French status strings — map to CRM statuses
-      // Match is done lowercase + keyword check to handle accent variations
-      function eagleToCrm(etat: string): OrderStatus | null {
-        const e = etat.toLowerCase().trim();
-        // Only "Livré" means delivered — exclude "Reçu par livreur" (in transit) and "en cours de livraison"
-        if ((e === "livré" || e === "livre" || e === "delivered" || e === "livré avec succès" || e === "livree") && !e.includes("reçu") && !e.includes("recu") && !e.includes("livreur") && !e.includes("cours")) return "livré";
-        if (e.includes("retour") || e.includes("hors zone") || e.includes("hors_zone")) return "retourné";
-        if (e.includes("annul")) return "annulé";
-        return null; // no CRM status change — just update carrierStatus
+      const snapshot=ordersRef.current;
+      const list=await read("list").catch(()=>[] as EagleRow[]);
+      const statusOf=(r:EagleRow)=>field(r,/^(state|etat|status|statut|statusname|currentstatus|statuslabel|etatcolis)$/i);
+      const valid=(s:string)=>!!s && !/^(ok|success|error|failed|true|false|\d+)$/i.test(s);
+      const byCode=new Map<string,Set<string>>();
+      for(const row of list){
+        const code=tracking(row,true), state=statusOf(row);
+        if(!code || !valid(state)) continue;
+        if(!byCode.has(code)) byCode.set(code,new Set());
+        byCode.get(code)!.add(state);
       }
-
-      // Capture current orders snapshot for the sync (avoids stale closure)
-      let currentOrders: Order[] = [];
-      setOrders(prev => { currentOrders = prev; return prev; });
-      const expOrders = currentOrders.filter(o => o.status === "expédié" && (o.carrierName === "eagle" || (!o.carrierName && o.carrierTracking)));
-      if (!expOrders.length) {
-        if (!silent) showToast("Aucune commande Eagle expédiée à synchroniser");
-        setSyncingEagle(false);
-        return;
-      }
-
-      // Pull full Eagle package list to match by tracking code OR phone number
-      const eagleListRaw = await fetch("/api/eagle", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "list", apiToken: creds.apiToken }),
-      }).then(r => r.json()).catch(() => null);
-      console.log("[EagleSync] list raw:", JSON.stringify(eagleListRaw)?.slice(0, 500));
-      const eagleList: Record<string, unknown>[] = Array.isArray(eagleListRaw) ? eagleListRaw : [];
-
-      // Build lookup maps: by tracking code and by normalized phone
-      function normalizePhone(p: string) { return String(p ?? "").replace(/[\s\-().+]/g, "").replace(/^212/, "0"); }
-      const byTracking = new Map<string, Record<string, unknown>>();
-      const byPhone = new Map<string, Record<string, unknown>>();
-      for (const pkg of eagleList) {
-        const code = String(pkg.Code ?? pkg.code ?? pkg.CODE ?? "").trim();
-        const phone = normalizePhone(String(pkg.Phone ?? pkg.phone ?? pkg.telephone ?? ""));
-        const etat = String(pkg.Status ?? pkg.State ?? pkg.state ?? pkg.Etat ?? pkg.etat ?? "").trim();
-        if (code) byTracking.set(code, pkg);
-        if (phone && etat) {
-          // Keep highest-priority status per phone (livré > expédié > others)
-          const existing = byPhone.get(phone);
-          if (!existing) { byPhone.set(phone, pkg); }
-          else {
-            const existingEtat = String(existing.Status ?? existing.State ?? existing.Etat ?? "").toLowerCase();
-            const isTrulyLivre = (s: string) => s === "livré" || s === "livre" || s === "delivered" || s === "livré avec succès";
-            if (!isTrulyLivre(existingEtat) && isTrulyLivre(etat.toLowerCase())) byPhone.set(phone, pkg);
-          }
+      const missing=eagleMatches(snapshot.map(o=>o.status==="expédié" || o.status==="livré" ? {...o,status:"confirmé" as const}:o),list);
+      const todo=snapshot.filter(o=>(!o.carrierName || o.carrierName==="eagle") &&
+        (o.status==="expédié" || (history && Date.parse(o.receivedAt)>=Date.parse("2026-12-05T00:00:00Z") &&
+          (o.status==="livré" || (o.status==="confirmé" && (o.carrierTracking || missing.has(o.id))) || !!o.carrierTracking))));
+      let checked=0, changed=0;
+      const unresolved:string[]=[];
+      async function check(o:Order){
+        const code=o.carrierTracking?.trim() || missing.get(o.id);
+        if(!code || snapshot.some(x=>x.id!==o.id && x.carrierTracking===code)) throw new Error();
+        const states=byCode.get(code);
+        let state=states?.size===1 ? [...states][0] : "";
+        if(!state){
+          const events=await read("track",code);
+          state=events.map(statusOf).find(valid) || "";
         }
+        if(!state) throw new Error();
+        const label=state.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[_ -]+/g," ").trim();
+        let status=o.status;
+        if(/^(colis )?(livree?|delivered)( avec succes)?$/.test(label)) status="livré";
+        else if(/^(retourne(e)?|retour expediteur|returned|retour recu)$/.test(label)) status="retourné";
+        else if(/^(annulee?|cancelled|canceled)$/.test(label)) status="annulé";
+        else if(o.status==="confirmé" && /^(nouveau|new|en transit|en cours de livraison|ramasse|en attente de ramassage)$/.test(label)) status="expédié";
+        if(o.status==="livré" && status!=="livré") throw new Error();
+        if(status!==o.status || state!==o.carrierStatus || code!==o.carrierTracking || !o.carrierName) {
+          const res=await fetch("/api/orders",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:o.id,status,carrierTracking:code,carrierStatus:state,carrierName:"eagle",eagleAudit:true})});
+          if(!res.ok || !(await res.json()).ok) throw new Error();
+          changed++;
+          invalidateCache("/api/orders");
+        }
+        checked++;
       }
-
-      let updated = 0;
-      const patchPromises: Promise<void>[] = [];
-
-      for (const order of expOrders) {
-        try {
-          // Match Eagle package: prefer tracking code, fall back to phone
-          let eaglePkg: Record<string, unknown> | undefined;
-          if (order.carrierTracking) eaglePkg = byTracking.get(order.carrierTracking);
-          if (!eaglePkg) {
-            const normPhone = normalizePhone(order.phone);
-            eaglePkg = byPhone.get(normPhone);
-          }
-          // If still no match, try individual track call using carrierTracking
-          // Eagle track returns an object {0:{state:...}, 1:{state:...}, status:"200"} not an array
-          if (!eaglePkg && order.carrierTracking) {
-            const d = await fetch("/api/eagle", {
-              method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "track", apiToken: creds.apiToken, code: order.carrierTracking }),
-            }).then(r => r.json()).catch(() => null);
-            if (d && typeof d === "object") {
-              // Newest event is key "0"
-              const latest = (d as Record<string, unknown>)["0"] as Record<string, unknown> | undefined;
-              const latestEtat = String(latest?.state ?? latest?.Etat ?? latest?.State ?? "").trim();
-              if (latestEtat) eaglePkg = { Status: latestEtat };
-            }
-          }
-          if (!eaglePkg) continue;
-
-          const latestEtat = String(eaglePkg.Status ?? eaglePkg.State ?? eaglePkg.state ?? eaglePkg.Etat ?? eaglePkg.etat ?? "").trim();
-          const eagleCode = String(eaglePkg.Code ?? eaglePkg.code ?? eaglePkg.CODE ?? "").trim();
-          if (!latestEtat) continue;
-
-          const crmStatus = eagleToCrm(latestEtat);
-          const newCarrierStatus = latestEtat;
-          const newTracking = eagleCode || order.carrierTracking;
-
-          const targetStatus = (crmStatus ?? order.status) as OrderStatus;
-          if (targetStatus === order.status && newCarrierStatus === order.carrierStatus) continue;
-
-          updated++;
-          setOrders(prev => prev.map(o => o.id === order.id
-            ? { ...o, status: targetStatus, carrierStatus: newCarrierStatus, carrierName: "eagle", ...(newTracking ? { carrierTracking: newTracking } : {}) }
-            : o));
-          patchPromises.push(
-            fetch("/api/orders", { method: "PATCH", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ id: order.id, status: targetStatus, carrierStatus: newCarrierStatus, carrierName: "eagle", ...(newTracking ? { carrierTracking: newTracking } : {}) }),
-            }).then(() => {}).catch(() => {})
-          );
-        } catch { /* skip this order */ }
+      for(let i=0;i<todo.length;i+=5){
+        await Promise.all(todo.slice(i,i+5).map(o=>check(o).catch(()=>{unresolved.push(o.orderNumber||o.id)})));
+        setAuditReport("Eagle · "+(checked+unresolved.length)+" / "+todo.length);
       }
+      if(changed) await fetchOrders();
+      const res=await fetch("/api/payment-requests/eagle-audit",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+      const audit=await res.json();
+      if(!res.ok) throw new Error(audit.error||"Commissions non vérifiées");
+      setAuditReport("Eagle · "+checked+" vérifiées · "+changed+" mises à jour · "+audit.created+" commissions créées · "+audit.linked+" déjà liées"+
+        (unresolved.length?" · Suivi à vérifier : "+unresolved.join(", "):"")+
+        (audit.review.length?" · Commissions à vérifier : "+audit.review.join(", "):""));
+    } catch(e){setAuditReport("Vérification incomplète · "+String(e).slice(0,120));}
+    finally {running.current=false;setSyncingEagle(false);}
+  },[isAdmin,fetchOrders]);
 
-      await Promise.all(patchPromises);
-      if (!silent) {
-        showToast(updated > 0 ? `${updated} commande(s) Eagle mise(s) à jour ✓` : "Statuts Eagle déjà à jour");
-      } else if (updated > 0) {
-        showToast(`${updated} commande(s) mise(s) à jour ✓`);
-      }
-    } catch (e) {
-      if (!silent) showToast(`Erreur sync Eagle: ${String(e).slice(0, 60)}`, false);
-    }
-    setSyncingEagle(false);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Pull current statuses from Eagle Express and update matching CRM orders
-  async function syncEagleStatuses() {
-    await runEagleSync(false);
-  }
-
-  // Auto Eagle sync on load + every 5 minutes
-  useEffect(() => {
-    if (orders.length === 0) return;
-    if (!autoSyncDoneRef.current) {
-      autoSyncDoneRef.current = true;
-      runEagleSync(true);
-    }
-    const interval = setInterval(() => runEagleSync(true), 5 * 60 * 1000);
-    return () => clearInterval(interval);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orders.length > 0]);
+  useEffect(()=>{
+    if(!isAdmin || !orders.length) return;
+    if(!autoSyncDoneRef.current){autoSyncDoneRef.current=true;void runEagleSync(true);}
+    const timer=setInterval(()=>void runEagleSync(false),300000);
+    return ()=>clearInterval(timer);
+  },[isAdmin,orders.length,runEagleSync]);
 
   // Send selected orders to carrier
   async function sendToCarrier(overrideIds?: Set<string>) {
@@ -1012,6 +950,10 @@ export default function CommandesPage() {
               <span role="status">{report || "Aucune commande à vérifier sans code de suivi."}</span>
             </div>
           )}
+          {isAdmin && <div className="mb-3 rounded-xl border bg-white p-3 text-sm text-slate-700">
+            <button className="mr-3 rounded-lg bg-slate-900 px-3 py-2 text-white" disabled={syncingEagle || shipping} onClick={()=>void runEagleSync(true)}>Vérifier Eagle et commissions depuis le 05/12/2026</button>
+            <span className="break-words" role="status">{auditReport}</span>
+          </div>}
           {/* Pipeline counters */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 lg:gap-3 mb-5">
             {PIPELINE.map(s => {
